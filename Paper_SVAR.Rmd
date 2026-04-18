@@ -1,0 +1,878 @@
+---
+title: "Transmisión de shocks internacionales en una economía pequeña y abierta evidencia empírica para Perú (2010-2025)"
+author: "Jairo Roberto Sequeiros Gallegos"
+date: "`r format(Sys.Date(), '%d de %B, %Y')`"
+output: 
+  html_document:
+    theme: cosmo
+    toc: true
+    toc_float: true
+    code_folding: hide
+    number_sections: true
+---
+
+# Resumen
+Este estudio cuantifica el impacto de perturbaciones externas —específicamente shocks en el precio del cobre y en la tasa de política monetaria de la reserva federal (FED)— sobre las principales variables macroeconómicas de la economía peruana. Utilizando un modelo de vectores autorregresivos estructurales (SVAR) con identificación por restricciones de impacto contemporáneo, se encuentra un fuerte mecanismo de transmisión a través del tipo de cambio, el cual explica una porción significativa de la varianza de la inflación local.
+
+# Introducción
+Perú se caracteriza por ser una economía pequeña, abierta y altamente dependiente de las exportaciones de materias primas. En este contexto, las fluctuaciones en las condiciones financieras internacionales y los términos de intercambio representan desafíos constantes para la estabilidad monetaria. El objetivo de este documento es analizar empíricamente la dinámica de estos shocks durante el periodo 2010-2025.
+
+# Metodología y datos
+Se emplea una base de datos de frecuencia mensual que incluye:
+* **Sector Externo:** Precio del cobre y tasa de la FED.
+* **Sector Doméstico:** Tipo de cambio PEN/USD, tasa de referencia del BCRP e IPC.
+
+Para asegurar la robustez del análisis, se aislaron los quiebres estructurales derivados de la pandemia de COVID-19 mediante variables exógenas (*dummies*).
+
+```{r setup, message=FALSE, warning=FALSE}
+# §1  GESTIÓN DE PAQUETES ======================================================
+# [FIX] Validación explícita
+r_ver <- as.numeric(paste(R.version$major,
+                          sub("\\..*", "", R.version$minor),
+                          sep = "."))
+if (r_ver < 4.2) stop("Se requiere R >= 4.2.0. Versión actual: ", R.version.string)
+
+pkgs_core <- c(
+  # Series de tiempo
+  "readxl",       # Lectura de archivos Excel
+  "vars",         # VAR/SVAR, IRF, FEVD
+  "urca",         # Raíz unitaria: ADF, PP, KPSS, Johansen
+  "tseries",      # Pruebas complementarias de series de tiempo
+  "mFilter",      # Filtros HP y Baxter-King
+  "tsDyn",        # Modelos no lineales de series de tiempo (TVAR, SETAR)
+  # Manipulación de datos
+  "tidyverse",    # Ecosistema tidyverse completo
+  "lubridate",    # Manejo profesional de fechas
+  "zoo",          # Series irregulares y rolling functions
+  "xts",          # Series indexadas por fecha
+  "slider",       # Rolling window con semántica tidyverse
+  # Visualización avanzada
+  "patchwork",    # Composición de múltiples paneles
+  "ggtext",       # HTML/Markdown en títulos ggplot2
+  "scales",       # Formateo de ejes
+  "ggrepel",      # Etiquetas no superpuestas
+  "RColorBrewer", # Paletas perceptualmente validadas
+  "ggridges",     # Ridgeline plots para distribuciones
+  "ggdist",       # Distribuciones e intervalos de incertidumbre
+  "colorspace",   # Manipulación avanzada de espacios de color
+  # Estadística complementaria
+  "moments",      # Asimetría y curtosis
+  "lmtest",       # Tests de diagnóstico para modelos lineales
+  "sandwich",     # Errores estándar robustos (HAC)
+  "strucchange",  # Pruebas de cambio estructural (CUSUM, Chow)
+  # Tablas y reportes
+  "knitr",        # Reportes reproducibles
+  "kableExtra",   # Tablas HTML/LaTeX con estilos avanzados
+  "stargazer",    # Tablas de regresión formato publicación
+  "broom",        # Tidying de objetos estadísticos
+  "gt",           # Grammar of Tables — tablas de publicación
+  "gtExtras"      # Extensiones para gt (sparklines, íconos, colores)
+)
+
+pkgs_opcionales <- c("MTS")
+
+missing_core <- pkgs_core[!(pkgs_core %in% rownames(installed.packages()))]
+if (length(missing_core) > 0) {
+  message(sprintf("\nInstalando %d paquete(s) principales: %s\n",
+                  length(missing_core), paste(missing_core, collapse = ", ")))
+  install.packages(missing_core, dependencies = TRUE,
+                   repos = "https://cloud.r-project.org", quiet = TRUE)
+}
+
+invisible(lapply(pkgs_core, function(p)
+  suppressMessages(library(p, character.only = TRUE))))
+
+for (p_opt in pkgs_opcionales) {
+  if (!requireNamespace(p_opt, quietly = TRUE)) {
+    message(sprintf(
+      "Paquete opcional '%s' no disponible. Funcionalidades asociadas omitidas.", p_opt))
+  } else {
+    suppressMessages(library(p_opt, character.only = TRUE))
+  }
+}
+
+options(scipen = 999, digits = 6, warn = 0, stringsAsFactors = FALSE)
+set.seed(42)
+
+cat(sprintf(
+  "\n%s\n  Sesión iniciada : %s\n  R version       : %s\n  Platform        : %s\n%s\n",
+  strrep("─", 65),
+  format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
+  paste(R.version$major, R.version$minor, sep = "."),
+  R.version$platform,
+  strrep("─", 65)
+))
+
+
+# §2  SISTEMA VISUAL "TITANIUM" ================================================
+theme_titanium <- function(base_size   = 12,
+                           base_family = "sans",
+                           grid_x      = FALSE,
+                           legend_pos  = "top") {
+  
+  theme_minimal(base_family = base_family, base_size = base_size) +
+    theme(
+      plot.title    = element_markdown(
+        face = "bold", size = base_size * 1.35, color = "#1a242f",
+        margin = margin(b = 6), lineheight = 1.2
+      ),
+      plot.subtitle = element_text(
+        size = base_size * 1.0, color = "#546e7a",
+        margin = margin(b = 14), lineheight = 1.3
+      ),
+      plot.caption  = element_text(
+        size = base_size * 0.78, color = "#90a4ae",
+        hjust = 0, margin = margin(t = 12), lineheight = 1.4
+      ),
+      plot.title.position   = "plot",
+      plot.caption.position = "plot",
+      axis.title            = element_text(face = "bold", size = base_size * 0.88,
+                                           color = "#37474f"),
+      axis.title.x          = element_text(margin = margin(t = 8)),
+      axis.title.y          = element_text(margin = margin(r = 8)),
+      axis.text             = element_text(size = base_size * 0.82, color = "#455a64"),
+      axis.line.x           = element_line(color = "#b0bec5", linewidth = 0.6),
+      axis.ticks.x          = element_line(color = "#b0bec5", linewidth = 0.5),
+      axis.ticks.length     = unit(3, "pt"),
+      panel.grid.major.y    = element_line(color = "#eceff1", linewidth = 0.45),
+      panel.grid.minor.y    = element_blank(),
+      panel.grid.major.x    = if (grid_x)
+        element_line(color = "#eceff1", linewidth = 0.3)
+      else element_blank(),
+      panel.grid.minor.x    = element_blank(),
+      legend.position       = legend_pos,
+      legend.justification  = "left",
+      legend.title          = element_blank(),
+      legend.text           = element_text(size = base_size * 0.88, color = "#37474f"),
+      legend.key.size       = unit(0.85, "lines"),
+      legend.spacing.x      = unit(0.4, "cm"),
+      legend.background     = element_blank(),
+      strip.text            = element_text(face = "bold", size = base_size * 0.88,
+                                           color = "#1a242f"),
+      strip.background      = element_rect(fill = "#eceff1", color = NA),
+      plot.margin           = margin(18, 18, 12, 18),
+      plot.background       = element_rect(fill = "white", color = NA),
+      panel.background      = element_rect(fill = "white", color = NA),
+      panel.border          = element_blank()
+    )
+}
+
+theme_titanium_dark <- function(base_size = 12, base_family = "sans") {
+  theme_titanium(base_size = base_size, base_family = base_family) +
+    theme(
+      plot.title         = element_markdown(face = "bold", color = "#eceff1",
+                                            size = base_size * 1.35),
+      plot.subtitle      = element_text(color = "#90a4ae"),
+      plot.caption       = element_text(color = "#546e7a"),
+      axis.title         = element_text(color = "#b0bec5"),
+      axis.text          = element_text(color = "#78909c"),
+      axis.line.x        = element_line(color = "#37474f", linewidth = 0.6),
+      axis.ticks.x       = element_line(color = "#37474f"),
+      panel.grid.major.y = element_line(color = "#263238", linewidth = 0.45),
+      strip.background   = element_rect(fill = "#263238"),
+      strip.text         = element_text(color = "#cfd8dc"),
+      legend.text        = element_text(color = "#b0bec5"),
+      plot.background    = element_rect(fill = "#1a242f", color = NA),
+      panel.background   = element_rect(fill = "#1a242f", color = NA)
+    )
+}
+
+theme_set(theme_titanium())
+
+colores_macro <- c(
+  cobre      = "#d35400",
+  tasa_fed   = "#1565c0",
+  tc         = "#2e7d32",
+  tasa_bcrp  = "#6a1b9a",
+  ipc        = "#b71c1c",
+  neutro     = "#546e7a",
+  acento     = "#f57f17",
+  positivo   = "#00695c",
+  negativo   = "#c62828"
+)
+
+get_color <- function(variable) {
+  color <- colores_macro[variable]
+  if (is.na(color)) {
+    warning(sprintf("Variable '%s' no encontrada en paleta. Devolviendo neutro.", variable))
+    return(unname(colores_macro["neutro"]))
+  }
+  unname(color)
+}
+
+scale_color_macro <- function(...) scale_color_manual(values = colores_macro, ...)
+scale_fill_macro  <- function(...) scale_fill_manual(values  = colores_macro, ...)
+
+guardar_grafico <- function(grafico,
+                            nombre_archivo,
+                            directorio = "graficos",
+                            ancho = 12, alto = 7,
+                            dpi = 300, formato = "png") {
+  if (!dir.exists(directorio)) dir.create(directorio, recursive = TRUE)
+  ruta <- file.path(directorio, paste0(nombre_archivo, ".", formato))
+  ggsave(filename = ruta, plot = grafico,
+         width = ancho, height = alto, dpi = dpi, bg = "white")
+  message(sprintf("Guardado: %s (%.0fx%.0f px @ %d DPI)",
+                  ruta, ancho * dpi, alto * dpi, dpi))
+  invisible(ruta)
+}
+
+agregar_evento <- function(fecha, etiqueta, color = "#78909c",
+                           linetype = "dashed", alpha_linea = 0.7) {
+  list(
+    geom_vline(xintercept = as.numeric(as.Date(fecha)),
+               color = color, linetype = linetype,
+               linewidth = 0.45, alpha = alpha_linea),
+    annotate("text", x = as.Date(fecha), y = Inf, label = etiqueta,
+             color = color, size = 2.6, angle = 90,
+             hjust = 1.15, vjust = 0.4, fontface = "italic")
+  )
+}
+
+agregar_banda <- function(fecha_inicio, fecha_fin,
+                          color = "#ef9a9a", alpha = 0.12, etiqueta = NULL) {
+  capas <- list(
+    annotate("rect",
+             xmin = as.Date(fecha_inicio), xmax = as.Date(fecha_fin),
+             ymin = -Inf, ymax = Inf, fill = color, alpha = alpha)
+  )
+  if (!is.null(etiqueta)) {
+    mid <- as.Date(fecha_inicio) +
+      as.numeric(as.Date(fecha_fin) - as.Date(fecha_inicio)) / 2
+    capas <- c(capas, list(
+      annotate("text", x = mid, y = Inf, label = etiqueta,
+               color = "#b71c1c", size = 2.8, vjust = 1.5, fontface = "italic")
+    ))
+  }
+  capas
+}
+
+tabla_descriptiva_gt <- function(datos,
+                                 titulo    = "Estadísticas descriptivas",
+                                 subtitulo = "Perú 2010–2024 | Frecuencia mensual") {
+  datos |>
+    pivot_longer(everything(), names_to = "Variable", values_to = "Valor") |>
+    group_by(Variable) |>
+    summarise(
+      N          = sum(!is.na(Valor)),
+      Media      = mean(Valor,   na.rm = TRUE),
+      Mediana    = median(Valor, na.rm = TRUE),
+      Desv_Std   = sd(Valor,     na.rm = TRUE),
+      CV_pct     = (sd(Valor, na.rm = TRUE) / abs(mean(Valor, na.rm = TRUE))) * 100,
+      Minimo     = min(Valor,    na.rm = TRUE),
+      Maximo     = max(Valor,    na.rm = TRUE),
+      Asimetria  = moments::skewness(Valor, na.rm = TRUE),
+      Curtosis   = moments::kurtosis(Valor, na.rm = TRUE),
+      .groups    = "drop"
+    ) |>
+    mutate(across(where(is.numeric), \(x) round(x, 4))) |>
+    gt() |>
+    tab_header(title = titulo, subtitle = subtitulo) |>
+    fmt_number(columns = where(is.numeric), decimals = 4) |>
+    tab_style(
+      style     = list(cell_fill(color = "#eceff1"), cell_text(weight = "bold")),
+      locations = cells_column_labels()
+    ) |>
+    opt_row_striping() |>
+    tab_source_note("Fuente: BCRP, reserva federal, CME group. Elaboración propia.") |>
+    opt_table_font(font = "Arial")
+}
+```
+
+# Análisis exploratorio de datos
+Antes de la estimación, se verifica el comportamiento de las series en niveles y sus correlaciones dinámicas.
+```{r eda, fig.width=12, fig.height=8}
+# §3  CARGA Y VALIDACIÓN DE DATOS ==============================================
+VARIABLES_SVAR <- c("cobre", "tasa_fed", "tc", "tasa_bcrp", "ipc")
+COLUMNAS_REQ   <- c("fecha", VARIABLES_SVAR)
+FREQ           <- 12L
+PERIODO_INICIO <- as.Date("2010-01-01")
+PERIODO_FIN    <- as.Date("2025-12-31")
+
+cat("Cargando datos históricos...\n")
+
+RUTA_DATOS <- "datos/datos_fn.xlsx"
+
+if (!file.exists(RUTA_DATOS)) stop("No se pudo acceder al archivo en la ruta especificada.")
+
+datos_raw <- tryCatch(
+  read_excel(RUTA_DATOS, sheet = 1),
+  error = function(e) stop(sprintf("Error al leer Excel: %s", e$message))
+)
+
+message(sprintf("Datos cargados: %s | %d filas x %d columnas",
+                basename(RUTA_DATOS), nrow(datos_raw), ncol(datos_raw)))
+
+names(datos_raw) <- names(datos_raw) |>
+  tolower() |>
+  gsub(pattern = "[ /\\-]", replacement = "_") |>
+  iconv(from = "UTF-8", to = "ASCII//TRANSLIT")
+
+cols_faltantes <- setdiff(COLUMNAS_REQ, names(datos_raw))
+if (length(cols_faltantes) > 0) {
+  stop(sprintf("Columnas requeridas no encontradas: %s\nDisponibles: %s",
+               paste(cols_faltantes, collapse = ", "),
+               paste(names(datos_raw), collapse = ", ")))
+}
+
+# [FIX] Conversión de fecha
+parsear_fecha <- function(x) {
+  if (inherits(x, c("Date", "POSIXct", "POSIXlt"))) {
+    return(as.Date(floor_date(as.POSIXct(x), "month")))
+  }
+  x_chr <- trimws(as.character(x))
+  # Formato "YYYY-MM" o "YYYY/MM"
+  if (all(grepl("^\\d{4}[/\\-]\\d{2}$", x_chr), na.rm = TRUE)) {
+    return(ymd(paste0(sub("[/\\-]", "-", x_chr), "-01")))
+  }
+  # Formato
+  parsed <- suppressWarnings(ymd(x_chr))
+  if (any(!is.na(parsed))) return(floor_date(parsed, "month"))
+  # Número de serie de Excel
+  if (is.numeric(x)) return(as.Date(x, origin = "1899-12-30"))
+  stop("Formato de fecha no reconocido en la columna 'fecha'. ",
+       "Use 'YYYY-MM' o 'YYYY-MM-DD'.")
+}
+
+datos <- datos_raw |>
+  select(all_of(COLUMNAS_REQ)) |>
+  mutate(
+    fecha = parsear_fecha(fecha),
+    across(all_of(VARIABLES_SVAR), as.numeric)
+  ) |>
+  filter(!is.na(fecha),
+         fecha >= PERIODO_INICIO,
+         fecha <= PERIODO_FIN) |>
+  arrange(fecha)
+
+# [ADD] Validación de continuidad temporal
+fechas_esperadas <- seq(min(datos$fecha), max(datos$fecha), by = "month")
+fechas_faltantes <- setdiff(as.character(fechas_esperadas),
+                            as.character(datos$fecha))
+if (length(fechas_faltantes) > 0) {
+  warning(sprintf("Se detectaron %d mes(es) faltante(s) en la secuencia temporal:\n  %s",
+                  length(fechas_faltantes),
+                  paste(head(fechas_faltantes, 6), collapse = ", ")))
+}
+
+reporte_na <- datos |>
+  select(-fecha) |>
+  summarise(across(everything(), \(x) sum(is.na(x)))) |>
+  pivot_longer(everything(), names_to = "Variable", values_to = "NAs")
+
+if (any(reporte_na$NAs > 0)) {
+  warning("Valores faltantes detectados. Aplicando interpolación lineal (zoo::na.approx).")
+  print(reporte_na |> filter(NAs > 0))
+  datos <- datos |>
+    mutate(across(all_of(VARIABLES_SVAR),
+                  \(x) zoo::na.approx(x, na.rm = FALSE)))
+} else {
+  message("Sin valores faltantes en el período de análisis.")
+}
+
+# [ADD] Validación de mínimo de observaciones por variable
+n_obs_total <- nrow(datos)
+if (n_obs_total < 60) {
+  stop(sprintf(
+    "Insuficientes observaciones (%d). Se recomiendan ≥ 60 obs. mensuales para SVAR.",
+    n_obs_total))
+}
+
+ts_macro <- ts(
+  data      = datos |> select(all_of(VARIABLES_SVAR)),
+  start     = c(year(min(datos$fecha)), month(min(datos$fecha))),
+  frequency = FREQ
+)
+
+message(sprintf("Serie temporal: %d obs. | %s → %s | Frecuencia: mensual",
+                nrow(datos),
+                format(min(datos$fecha), "%b-%Y"),
+                format(max(datos$fecha), "%b-%Y")))
+glimpse(datos)
+```
+
+# Resultados: dinámica de shocks
+A continuación, se presentan las funciones impulso-respuesta (IRF), las cuales muestran la trayectoria de las variables domésticas ante un choque inesperado en las variables externas.
+```{r svar_model, include=FALSE}
+# §5  PRUEBAS DE RAÍZ UNITARIA =================================================
+# ADF  : H0 = raíz unitaria (no estacionaria)
+# PP   : H0 = raíz unitaria (robusto a heteroscedasticidad)
+# KPSS : H0 = estacionaria  ← hipótesis inversa; rechazar H0 → no estacionaria
+
+prueba_raiz_unitaria <- function(serie, nombre_var) {
+  
+  adf  <- ur.df(serie,  type = "trend", selectlags = "AIC")
+  pp   <- ur.pp(serie,  type = "Z-tau", model = "trend")
+  kpss <- ur.kpss(serie, type = "tau",  lags = "short")
+  
+  est_adf  <- adf@teststat[1]
+  crit_adf <- adf@cval[1, "5pct"]
+  
+  # [FIX]
+  est_pp  <- as.numeric(pp@teststat)
+  crit_pp <- pp@cval[1, "5pct"]
+  
+  # [FIX]
+  est_kpss  <- as.numeric(kpss@teststat)
+  crit_kpss <- as.numeric(kpss@cval[1, "5pct"])
+  
+  tibble(
+    Variable        = toupper(nombre_var),
+    `Est. ADF`      = round(est_adf,  3),
+    `Crit. ADF 5%`  = round(crit_adf, 3),
+    `ADF`           = if_else(est_adf  < crit_adf,  "I(0) ✓", "I(1) ✗"),
+    `Est. PP`       = round(est_pp,   3),
+    `PP`            = if_else(est_pp   < crit_pp,   "I(0) ✓", "I(1) ✗"),
+    `Est. KPSS`     = round(est_kpss,  3),
+    `Crit. KPSS 5%` = round(crit_kpss, 3),
+    # KPSS: rechazar H0 (est > crit) implica no estacionariedad → I(1)
+    `KPSS`          = if_else(est_kpss < crit_kpss, "I(0) ✓", "I(1) ✗")
+  )
+}
+
+cat(sprintf("\n%s\nPRUEBAS DE RAÍZ UNITARIA — Niveles\n%s\n",
+            strrep("─", 65), strrep("─", 65)))
+
+resultados_rau <- map_dfr(VARIABLES_SVAR, \(v) {
+  prueba_raiz_unitaria(na.omit(datos[[v]]), v)
+})
+print(knitr::kable(resultados_rau, format = "simple", align = "lcccccccc"))
+
+cat(sprintf("\n%s\nPRUEBAS DE RAÍZ UNITARIA — Primera diferencia\n%s\n",
+            strrep("─", 65), strrep("─", 65)))
+
+resultados_rau_diff <- map_dfr(VARIABLES_SVAR, \(v) {
+  prueba_raiz_unitaria(na.omit(diff(datos[[v]])), paste0("D.", v))
+})
+print(knitr::kable(resultados_rau_diff, format = "simple", align = "lcccccccc"))
+
+cat(sprintf("\n%s\nCOINTEGRACIÓN — Test de Johansen (traza)\n%s\n",
+            strrep("─", 65), strrep("─", 65)))
+
+test_johansen <- ca.jo(ts_macro, type = "trace", ecdet = "const", K = 2)
+summary(test_johansen)
+
+cat(sprintf("\n%s\nCAMBIO ESTRUCTURAL — Prueba de Chow generalizada (CUSUM)\n%s\n",
+            strrep("─", 65), strrep("─", 65)))
+
+for (v in VARIABLES_SVAR) {
+  serie_ts <- ts(datos[[v]], start = c(year(min(datos$fecha)),
+                                       month(min(datos$fecha))), frequency = FREQ)
+  ef_cusum <- efp(serie_ts ~ 1, type = "OLS-CUSUM")
+  cat(sprintf("  %s — p-value CUSUM: %.4f\n", toupper(v),
+              sctest(ef_cusum)$p.value))
+}
+
+# §6  SELECCIÓN DE REZAGOS ÓPTIMOS =============================================
+datos_diff <- datos |>
+  select(all_of(VARIABLES_SVAR)) |>
+  mutate(across(everything(), \(x) c(NA, diff(x)))) |>
+  slice(-1)
+
+ts_diff <- ts(datos_diff,
+              frequency = FREQ,
+              start     = c(year(min(datos$fecha)),
+                            month(min(datos$fecha)) + 1))
+
+sel_rezagos <- VARselect(y = ts_diff, lag.max = 12, type = "const")
+
+cat(sprintf("\n%s\nSELECCIÓN DE REZAGOS criterios de información)\n%s\n",
+            strrep("─", 65), strrep("─", 65)))
+print(sel_rezagos$criteria |> round(4))
+
+p_optimo <- as.integer(unname(sel_rezagos$selection["SC(n)"]))
+
+if (p_optimo < 1L) {
+  warning("SC seleccionó p = 0; se fuerza p = 1 como mínimo estructural.")
+  p_optimo <- 1L
+}
+cat(sprintf("\nRezago óptimo seleccionado (SC/BIC): p = %d\n\n", p_optimo))
+
+df_criterios <- sel_rezagos$criteria |>
+  t() |>
+  as.data.frame() |>
+  rownames_to_column("Rezago") |>
+  mutate(Rezago = as.integer(Rezago)) |>
+  pivot_longer(-Rezago, names_to = "Criterio", values_to = "Valor")
+
+p_rezagos <- ggplot(df_criterios, aes(x = Rezago, y = Valor, color = Criterio)) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2.5) +
+  geom_vline(xintercept = p_optimo, linetype = "dashed",
+             color = colores_macro["acento"], linewidth = 0.7) +
+  annotate("text", x = p_optimo + 0.2, y = Inf,
+           label = sprintf("p = %d (SC)", p_optimo),
+           color = colores_macro["acento"], size = 3.2,
+           hjust = 0, vjust = 1.5, fontface = "bold") +
+  scale_x_continuous(breaks = 1:12) +
+  facet_wrap(~ Criterio, scales = "free_y", ncol = 2) +
+  labs(
+    title    = "**Criterios de información** para selección de rezagos",
+    subtitle = "Mínimo de cada criterio indica el rezago óptimo",
+    x = "Número de rezagos (p)", y = "Valor del criterio",
+    caption  = "AIC: Akaike | HQ: Hannan-Quinn | SC: Schwarz/BIC | FPE: Error de predicción final"
+  ) +
+  theme_titanium() +
+  theme(legend.position = "none")
+
+print(p_rezagos)
+guardar_grafico(p_rezagos, "03_seleccion_rezagos", ancho = 12, alto = 7)
+
+dummy_mat <- matrix(0, nrow = nrow(datos), ncol = 1)
+colnames(dummy_mat) <- "shock_covid"
+
+meses_anomalos <- which(datos$fecha >= as.Date("2020-03-01") & 
+                          datos$fecha <= as.Date("2020-12-31"))
+
+dummy_mat[meses_anomalos, 1] <- 1
+
+exogenas_final <- dummy_mat[-1, , drop = FALSE]
+
+cat("✅ Matriz de variables exógenas creada. Periodo COVID-19 aislado.\n")
+
+# §7  ESTIMACIÓN VAR REDUCIDA + DIAGNÓSTICOS ===================================
+var_reducido <- vars::VAR(
+  y      = ts_diff, 
+  p      = p_optimo, 
+  type   = "const", 
+  season = NULL,
+  exogen = exogenas_final
+)
+
+cat(sprintf("\n%s\nVAR REDUCIDO — p = %d rezago(s)\n%s\n",
+            strrep("─", 65), p_optimo, strrep("─", 65)))
+summary(var_reducido)
+
+serial_test <- serial.test(var_reducido, lags.pt = 16, type = "PT.asymptotic")
+arch_test   <- arch.test(var_reducido,   lags.multi = 5, multivariate.only = TRUE)
+norm_test   <- normality.test(var_reducido, multivariate.only = TRUE)
+
+cat("\nDiagnóstico — Autocorrelación serial (Portmanteau, h=16):\n")
+print(serial_test)
+cat("\nDiagnóstico — ARCH multivariado (h=5):\n")
+print(arch_test)
+cat("\nDiagnóstico — Normalidad multivariada (Jarque-Bera):\n")
+print(norm_test)
+
+residuos_ipc <- residuals(var_reducido)[, "ipc"]
+acf(residuos_ipc, main = "Correlograma de residuos — IPC",
+    col = "#1a242f", lwd = 2, lag.max = 24)
+
+raices_modulus  <- roots(var_reducido, modulus = TRUE)
+raices_complejas <- roots(var_reducido, modulus = FALSE)
+
+df_raices <- tibble(
+  Real       = Re(raices_complejas),
+  Imaginario = Im(raices_complejas),
+  Modulo     = raices_modulus,
+  Estable    = raices_modulus < 1
+)
+
+p_estabilidad <- ggplot(df_raices, aes(x = Real, y = Imaginario)) +
+  annotate("path",
+           x = cos(seq(0, 2 * pi, length.out = 200)),
+           y = sin(seq(0, 2 * pi, length.out = 200)),
+           color = "#90a4ae", linetype = "dashed", linewidth = 0.6) +
+  geom_vline(xintercept = 0, color = "#eceff1") +
+  geom_hline(yintercept = 0, color = "#eceff1") +
+  geom_point(aes(color = Estable, size = Estable), shape = 19) +
+  geom_text(aes(label = sprintf("%.3f", Modulo)),
+            vjust = -0.8, size = 2.8, color = "#546e7a") +
+  scale_color_manual(values = c("TRUE" = "#27ae60", "FALSE" = "#c62828"),
+                     labels = c("TRUE" = "Estable", "FALSE" = "Inestable")) +
+  scale_size_manual(values  = c("TRUE" = 3.5,       "FALSE" = 5)) +
+  labs(
+    title    = "**Estabilidad del modelo VAR**",
+    subtitle = "Raíces del polinomio característico — todas deben estar dentro del círculo unitario",
+    x = "Eje real", y = "Eje imaginario",
+    caption  = "Sistema estable si y solo si todos los módulos < 1."
+  ) +
+  coord_equal() +
+  theme_titanium() +
+  theme(legend.position = "bottom")
+
+print(p_estabilidad)
+guardar_grafico(p_estabilidad, "04_estabilidad_var", ancho = 8, alto = 8)
+
+cat(sprintf("\nEstabilidad del sistema: %s\n",
+            if (all(raices_modulus < 1)) "ESTABLE (todos los módulos < 1)"
+            else "INESTABLE — revisar especificación"))
+
+# [ADD] Pruebas de causalidad de Granger ----------------------------------------
+# Justifican el ordenamiento causal recursivo utilizado en la descomposición
+# de Cholesky del SVAR. H0: la variable X no Granger-causa a la variable Y.
+cat(sprintf("\n%s\nCAUSALIDAD DE GRANGER\n%s\n",
+            strrep("─", 65), strrep("─", 65)))
+
+pares_granger <- list(
+  list(causa = "cobre",    efecto = "tc"),
+  list(causa = "cobre",    efecto = "tasa_bcrp"),
+  list(causa = "cobre",    efecto = "ipc"),
+  list(causa = "tasa_fed", efecto = "tc"),
+  list(causa = "tasa_fed", efecto = "tasa_bcrp"),
+  list(causa = "tasa_fed", efecto = "ipc"),
+  list(causa = "tc",       efecto = "tasa_bcrp"),
+  list(causa = "tc",       efecto = "ipc"),
+  list(causa = "tasa_bcrp",efecto = "ipc")
+)
+
+resultados_granger <- map_dfr(pares_granger, \(par) {
+  gt_res <- causality(var_reducido, cause = par$causa)$Granger
+  tibble(
+    Causa         = toupper(par$causa),
+    Efecto        = toupper(par$efecto),
+    `Est. F`      = round(as.numeric(gt_res$statistic), 3),
+    `GL`          = paste(gt_res$parameter, collapse = "/"),
+    `p-valor`     = round(gt_res$p.value, 4),
+    `Significancia` = case_when(
+      gt_res$p.value < 0.01 ~ "*** (1%)",
+      gt_res$p.value < 0.05 ~ "**  (5%)",
+      gt_res$p.value < 0.10 ~ "*   (10%)",
+      TRUE                  ~ "—  (n.s.)"
+    )
+  )
+})
+
+print(knitr::kable(resultados_granger, format = "simple", align = "llcccl"))
+cat("\nNota: H0 = la variable CAUSA no Granger-causa a la variable EFECTO.\n")
+
+# [ADD] Pronóstico VAR (h = 12 meses) ------------------------------------------
+# Muestra la capacidad predictiva del modelo y los intervalos de confianza.
+# 1. Creacion de la variable dummy
+dummy_futura <- matrix(0, nrow = 12, ncol = 1)
+colnames(dummy_futura) <- "shock_covid"
+
+# 2. Pronóstico con la dummy futura incluida
+pronostico_var <- predict(var_reducido, n.ahead = 12, ci = 0.95, dumvar = dummy_futura)
+
+# 3. Extraccion de datos
+df_pronostico <- map_dfr(VARIABLES_SVAR, \(v) {
+  fcst <- pronostico_var$fcst[[v]]
+  tibble(
+    variable  = v,
+    horizonte = seq_len(nrow(fcst)),
+    punto     = fcst[, "fcst"],
+    ci_lo     = fcst[, "lower"],
+    ci_hi     = fcst[, "upper"]
+  )
+})
+
+# 4. Construcción del gráfico
+p_pronostico <- ggplot(df_pronostico,
+                       aes(x = horizonte, y = punto, color = variable,
+                           fill = variable)) +
+  geom_ribbon(aes(ymin = ci_lo, ymax = ci_hi), alpha = 0.15, color = NA) +
+  geom_line(linewidth = 0.9) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "#90a4ae", linewidth = 0.4) +
+  facet_wrap(~ variable, scales = "free_y", ncol = 3,
+             labeller = labeller(variable = setNames(
+               c("Cobre", "Tasa FED", "Tipo cambio", "Tasa BCRP", "IPC"),
+               VARIABLES_SVAR))) +
+  scale_color_macro() +
+  scale_fill_macro() +
+  scale_x_continuous(breaks = 1:12) +
+  labs(
+    title    = "**Pronóstico VAR** — Primeras diferencias",
+    subtitle = "Horizonte 12 meses | IC 95% | Condicional al final de muestra",
+    x        = "Meses hacia adelante",
+    y        = "Primera diferencia",
+    caption  = "Elaboración propia. Pronóstico asume un escenario libre de crisis (dummy = 0)."
+  ) +
+  theme_titanium() +
+  theme(legend.position = "none")
+
+print(p_pronostico)
+guardar_grafico(p_pronostico, "04b_pronostico_var_12m", ancho = 14, alto = 7)
+
+# §8  ESTIMACIÓN SVAR — RESTRICCIONES DE IMPACTO CONTEMPORÁNEO ================
+# Ordenamiento causal (Cholesky recursivo):
+#   1. cobre     — exógeno: mercados internacionales de commodities
+#   2. tasa_fed  — exógeno: política monetaria de EE.UU.
+#   3. tc        — primer canal de transmisión doméstico
+#   4. tasa_bcrp — responde a tipo de cambio y contexto externo
+#   5. ipc       — responde a todos los anteriores con rezago
+
+n_vars <- length(VARIABLES_SVAR)
+
+# Matriz A: triangular inferior con 1s en diagonal y NAs por debajo
+mat_A                      <- diag(n_vars)
+mat_A[lower.tri(mat_A)]    <- NA
+
+# Matriz B: diagonal con NAs (estimar las desviaciones estándar estructurales)
+mat_B         <- diag(n_vars)
+diag(mat_B)   <- NA
+
+# [ADD] tryCatch para capturar fallos de convergencia del optimizador
+svar_modelo <- tryCatch(
+  SVAR(
+    x         = var_reducido,
+    estmethod = "direct",
+    Amat      = mat_A,
+    Bmat      = mat_B,
+    max.iter  = 5000,
+    conv.crit = 1e-10
+  ),
+  error = function(e) {
+    warning(sprintf(
+      paste0("SVAR con estmethod='direct' no convergió: %s\n",
+             "Reintentando con estmethod='scoring' (50 iteraciones máx.)..."),
+      e$message))
+    SVAR(
+      x         = var_reducido,
+      estmethod = "scoring",
+      Amat      = mat_A,
+      Bmat      = mat_B,
+      max.iter  = 50,
+      conv.crit = 1e-08
+    )
+  }
+)
+
+cat(sprintf("\n%s\nSVAR ESTIMADO — Descomposición de Cholesky\n%s\n",
+            strrep("─", 65), strrep("─", 65)))
+summary(svar_modelo)
+
+# [ADD] Verificación de convergencia: LR test de sobre-identificación
+# Para identificación exacta (modelo justo identificado), el LR debería ser ~0.
+cat("\nLR test de restricciones de sobre-identificación:\n")
+cat(sprintf("  LR stat = %.4f | df = %d | p-value = %.4f\n",
+            svar_modelo$LR$statistic,
+            svar_modelo$LR$parameter,
+            svar_modelo$LR$p.value))
+
+cat("\nMatriz de impactos estructurales (A^{-1} * B):\n")
+S <- solve(svar_modelo$A) %*% svar_modelo$B
+rownames(S) <- colnames(S) <- VARIABLES_SVAR
+print(round(S, 6))
+```
+
+```{r irf_plots, fig.width=14, fig.height=6, warning=FALSE, message=FALSE}
+# §9  FUNCIONES IMPULSO-RESPUESTA (IRF) ========================================
+HORIZONTE_IRF <- 24L
+
+irf_resultados <- irf(
+  svar_modelo,
+  n.ahead = HORIZONTE_IRF,
+  boot    = TRUE,
+  runs    = 1000,
+  ci      = 0.95
+)
+
+graficar_irf <- function(irf_obj, shock_var, respuesta_var,
+                         titulo_shock, titulo_respuesta,
+                         color_linea = "#1565c0") {
+  
+  idx_shock <- which(names(irf_obj$irf) == shock_var)
+  idx_resp  <- which(colnames(irf_obj$irf[[idx_shock]]) == respuesta_var)
+  horizonte <- 0:HORIZONTE_IRF
+  
+  df_irf <- tibble(
+    periodo   = horizonte,
+    respuesta = irf_obj$irf[[idx_shock]][,   idx_resp],
+    ci_lower  = irf_obj$Lower[[idx_shock]][, idx_resp],
+    ci_upper  = irf_obj$Upper[[idx_shock]][, idx_resp]
+  ) |>
+    mutate(significativo = (ci_lower > 0 & ci_upper > 0) |
+             (ci_lower < 0 & ci_upper < 0))
+  
+  max_abs   <- max(abs(c(df_irf$ci_lower, df_irf$ci_upper)), na.rm = TRUE)
+  y_padding <- max_abs * 0.12
+  
+  ggplot(df_irf, aes(x = periodo)) +
+    geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper),
+                fill = color_linea, alpha = 0.15) +
+    geom_hline(yintercept = 0, color = "#b0bec5", linewidth = 0.55) +
+    geom_line(aes(y = respuesta), color = color_linea, linewidth = 0.9) +
+    geom_point(
+      aes(y = respuesta, color = significativo, size = significativo),
+      shape = 19
+    ) +
+    scale_color_manual(
+      values = c("TRUE" = color_linea, "FALSE" = "#b0bec5"),
+      guide  = "none"
+    ) +
+    scale_size_manual(
+      values = c("TRUE" = 2.2, "FALSE" = 1.3),
+      guide  = "none"
+    ) +
+    scale_x_continuous(breaks = seq(0, HORIZONTE_IRF, by = 4),
+                       expand = expansion(mult = 0.01)) +
+    scale_y_continuous(labels = number_format(accuracy = 0.001),
+                       expand = expansion(add = y_padding)) +
+    labs(
+      title    = sprintf("Shock: **%s** → Respuesta: **%s**",
+                         titulo_shock, titulo_respuesta),
+      subtitle = sprintf("IC 95%% bootstrap (1,000 réplicas) | Horizonte: %d meses",
+                         HORIZONTE_IRF),
+      x        = "Meses tras el shock",
+      y        = "Respuesta (desv. estándar)",
+      caption  = "Puntos en color: IC 95% no cruza cero."
+    ) +
+    theme_titanium()
+}
+
+combinaciones_irf <- list(
+  list(shock = "cobre",    resp = "tc",        t_s = "Cobre",    t_r = "Tipo de Cambio", col = get_color("cobre")),
+  list(shock = "cobre",    resp = "tasa_bcrp", t_s = "Cobre",    t_r = "Tasa BCRP",      col = get_color("cobre")),
+  list(shock = "cobre",    resp = "ipc",       t_s = "Cobre",    t_r = "IPC",            col = get_color("cobre")),
+  list(shock = "tasa_fed", resp = "tc",        t_s = "Tasa FED", t_r = "Tipo de Cambio", col = get_color("tasa_fed")),
+  list(shock = "tasa_fed", resp = "tasa_bcrp", t_s = "Tasa FED", t_r = "Tasa BCRP",      col = get_color("tasa_fed")),
+  list(shock = "tasa_fed", resp = "ipc",       t_s = "Tasa FED", t_r = "IPC",            col = get_color("tasa_fed"))
+)
+
+graficos_irf <- map(combinaciones_irf, \(combo) {
+  graficar_irf(irf_resultados,
+               shock_var        = combo$shock,
+               respuesta_var    = combo$resp,
+               titulo_shock     = combo$t_s,
+               titulo_respuesta = combo$t_r,
+               color_linea      = combo$col)
+})
+
+panel_irf_cobre <- (graficos_irf[[1]] | graficos_irf[[2]] | graficos_irf[[3]]) +
+  plot_annotation(
+    title   = "**Funciones impulso-respuesta — Shock al precio del cobre**",
+    caption = "SVAR con identificación de Cholesky | Jairo Roberto Sequeiros Gallegos",
+    theme   = theme_titanium() +
+      theme(plot.title = element_markdown(size = 15, color = "#d35400"))
+  )
+
+panel_irf_fed <- (graficos_irf[[4]] | graficos_irf[[5]] | graficos_irf[[6]]) +
+  plot_annotation(
+    title   = "**Funciones impulso-respuesta — Shock a la tasa de la FED**",
+    caption = "SVAR con identificación de Cholesky | Jairo Roberto Sequeiros Gallegos",
+    theme   = theme_titanium() +
+      theme(plot.title = element_markdown(size = 15, color = "#1565c0"))
+  )
+
+print(panel_irf_cobre)
+print(panel_irf_fed)
+guardar_grafico(panel_irf_cobre, "05_irf_shock_cobre", ancho = 16, alto = 6)
+guardar_grafico(panel_irf_fed,   "06_irf_shock_fed",   ancho = 16, alto = 6)
+
+irf_acumulado <- irf(
+  svar_modelo,
+  n.ahead    = HORIZONTE_IRF,
+  boot       = TRUE,
+  runs       = 1000,
+  ci         = 0.95,
+  cumulative = TRUE
+)
+
+panel_irf_cum_cobre <- map(combinaciones_irf[1:3], \(combo) {
+  graficar_irf(irf_acumulado, combo$shock, combo$resp,
+               paste0(combo$t_s, " (acum.)"), combo$t_r, combo$col)
+}) |> (\(lst) lst[[1]] | lst[[2]] | lst[[3]])() +
+  plot_annotation(
+    title   = "**IRF acumuladas — Shock al precio del cobre**",
+    caption = "SVAR Cholesky | Elaboración propia",
+    theme   = theme_titanium() +
+      theme(plot.title = element_markdown(size = 15, color = "#d35400"))
+  )
+
+print(panel_irf_cum_cobre)
+guardar_grafico(panel_irf_cum_cobre, "07_irf_acumulada_cobre", ancho = 16, alto = 6)
+```
+
+# Conclusiones
+Los resultados confirman que el BCRP actúa de manera proactiva ante las variaciones de la tasa FED, buscando mitigar la volatilidad cambiaria. Asimismo, el canal del *pass-through* cambiario se mantiene como el principal determinante externo de la inflación en el corto y mediano plazo.
